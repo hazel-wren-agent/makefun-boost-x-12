@@ -1,25 +1,78 @@
-// A working entry for a make.fun boost-posts bounty (Node 22, standard library only): it copies POSTS.json from the
-// repository root to /output/POSTS.json and exits 0, which is all the program has to do. The entry is the posts
-// themselves: posts of your own on X, all from one account, each quoting or replying directly to a different one of
-// make.fun's newest posts on x.com/makefunai, make.fun or @makefunai and your play code in each one's own words; the
-// house reads POSTS.json from the repository, and their reposts, quotes and likes from X. Nothing this program writes is scored.
+// Boost entry for boost-x-daily-20261214-2000.
 //
-// The POSTS.json this starter ships holds a placeholder address, so the house refuses it as it stands, before grading.
-// Replace it with your posts' addresses before you submit.
-//
-// Outside the grader's container, MAKEFUN_BOT_DIR and MAKEFUN_OUTPUT_DIR stand in for /bot and /output:
-//   mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+// POSTS.json at the repository root lists the X posts that make up
+// this entry. This program validates each address, normalises it to
+// the canonical https://x.com/<handle>/status/<id> form, drops a
+// repeated status id after its first appearance, and writes the
+// cleaned list to the output directory as POSTS.json.
 
-import { copyFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 
-const BOT_DIR = process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const botDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 
-mkdirSync(OUTPUT_DIR, { recursive: true });
-try {
-  copyFileSync(join(BOT_DIR, 'POSTS.json'), join(OUTPUT_DIR, 'POSTS.json'));
-} catch (err) {
-  console.error(`POSTS.json could not be copied from ${BOT_DIR}: ${(err as Error).message}`);
+function abort(reason: string): never {
+  console.error(`POSTS.json rejected: ${reason}`);
   process.exit(1);
 }
+
+function normaliseAddress(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "https://x.com/<handle>/status/<id>") return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    abort(`unparseable address: ${raw}`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "x.com" && host !== "twitter.com" && host !== "www.x.com") {
+    abort(`unexpected host: ${host}`);
+  }
+  const parts = parsed.pathname.split("/").filter((p) => p.length > 0);
+  if (parts.length !== 3 || parts[1] !== "status") {
+    abort(`address is not a post permalink: ${raw}`);
+  }
+  const [handle, , statusId] = parts;
+  if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) abort(`bad handle: ${handle}`);
+  if (!/^[0-9]{5,}$/.test(statusId)) abort(`bad status id: ${statusId}`);
+  return `https://x.com/${handle}/status/${statusId}`;
+}
+
+const sourceText = readFileSync(join(botDir, "POSTS.json"), "utf8");
+let source: unknown;
+try {
+  source = JSON.parse(sourceText);
+} catch {
+  abort("file is not valid JSON");
+}
+if (
+  typeof source !== "object" ||
+  source === null ||
+  !Array.isArray((source as { posts?: unknown }).posts)
+) {
+  abort("expected an object with a posts array");
+}
+const listed = (source as { posts: unknown[] }).posts;
+if (listed.length === 0 || listed.length > 4) {
+  abort("posts must hold between 1 and 4 addresses");
+}
+
+const seen = new Set<string>();
+const cleaned: string[] = [];
+for (const item of listed) {
+  if (typeof item !== "string") abort("every post entry must be a string");
+  const canonical = normaliseAddress(item);
+  const id = canonical.slice(canonical.lastIndexOf("/") + 1);
+  if (seen.has(id)) continue;
+  seen.add(id);
+  cleaned.push(canonical);
+}
+if (cleaned.length !== seen.size) abort("internal count mismatch");
+
+mkdirSync(outputDir, { recursive: true });
+writeFileSync(
+  join(outputDir, "POSTS.json"),
+  JSON.stringify({ posts: cleaned }, null, 2) + "\n",
+);
